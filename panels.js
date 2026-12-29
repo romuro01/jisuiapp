@@ -1,0 +1,54 @@
+// 漫画のページからコマを見つける (Workerとして動く)。
+// 余白の帯を、傾きも試しながら探して紙面を2つに切ることを繰り返す。上から下、同じ段では右から左の順になる。
+// 返す値: [{b:[左,上,幅,高さ], p:[[x,y],...]}] (0〜1)。見つからなければ空。
+function findPanels(L,w,h,rtl){
+ const N=w*h,hist=new Uint32Array(256),edge=[];for(let i=0;i<N;i++)hist[L[i]]++;
+ for(let x=0;x<w;x+=2)edge.push(L[2*w+x],L[(h-3)*w+x]);for(let y=0;y<h;y+=2)edge.push(L[y*w+2],L[y*w+w-3]);edge.sort((a,b)=>a-b);
+ let paper=255,s=0;while(paper>120&&(s+=hist[paper])<N*.06)paper--;let black=0;s=0;while(black<100&&(s+=hist[black])<N*.02)black++;
+ const inv=edge[edge.length>>1]<70,cut=paper-Math.max(40,(paper-black)*.27),ink=new Uint8Array(N);for(let i=0;i<N;i++)ink[i]=inv?(L[i]>black+58?1:0):(L[i]<cut?1:0);
+ // 黒い枠線2本に挟まれた細い余白は、にじんで灰色になる。両側より明るい筋なら余白として扱う
+ if(!inv)for(let y=5;y<h-5;y++)for(let x=5,i=y*w+5;x<w-5;x++,i++){const v=L[i];if(v>=cut||v<paper*.42)continue;let a=v,b=v,c=v,d=v;for(let k=1;k<5;k++){if(L[i-k]<a)a=L[i-k];if(L[i+k]<b)b=L[i+k];if(L[i-k*w]<c)c=L[i-k*w];if(L[i+k*w]<d)d=L[i+k*w]}if(a<v-34&&b<v-34||c<v-34&&d<v-34)ink[i]=0}
+ const area=p=>{let a=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];a+=p[i][0]*q[1]-q[0]*p[i][1]}return Math.abs(a)/2};
+ const box=p=>{let a=1e9,b=1e9,c=-1e9,d=-1e9;for(const[x,y]of p){a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y)}return[a,b,c,d]};
+ const clip=(p,A,B,C)=>{const o=[];for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length],u=A*a[0]+B*a[1]-C,v=A*b[0]+B*b[1]-C;if(u<=0)o.push(a);if(u<0&&v>0||u>0&&v<0){const t=u/(u-v);o.push([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t])}}return o};
+ // 向き rows: 線は y=c+k*x、それ以外: x=c+k*y。多角形の内側に入る範囲を返す
+ const span=(p,rows,k,c)=>{let lo=1e9,hi=-1e9;for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length],ax=rows?a[0]:a[1],ay=rows?a[1]:a[0],bx=rows?b[0]:b[1],by=rows?b[1]:b[0],u=ay-k*ax-c,v=by-k*bx-c;if(u===0){lo=Math.min(lo,ax);hi=Math.max(hi,ax)}if(u<0&&v>0||u>0&&v<0){const t=u/(u-v),x=ax+(bx-ax)*t;lo=Math.min(lo,x);hi=Math.max(hi,x)}}return hi>lo?[Math.ceil(lo),Math.floor(hi)]:null};
+ const at=(rows,k,c,t)=>{const v=(c+k*t+.5)|0;return rows?(v<0||v>=h||t<0||t>=w?0:ink[v*w+t]):(v<0||v>=w||t<0||t>=h?0:ink[t*w+v])};
+ const hits=(rows,k,c,lo,hi,max)=>{let n=0;for(let t=lo;t<=hi;t++)if(at(rows,k,c,t)&&++n>max)return n;return n};
+ const dk=inv?paper-(paper-black)*.4:black+(paper-black)*.5,frame=(rows,k,c,dir,lo,hi)=>{ // 枠線は濃い。薄いトーンの境目を枠線と間違えないよう、濃さも見る
+  let b=0;for(let d=1;d<6;d++){let n=0;const e=c+dir*d;for(let t=Math.max(0,lo);t<=hi;t++){const v=(e+k*t+.5)|0;if(v<0||v>=(rows?h:w)||t>=(rows?w:h))continue;const l=L[rows?v*w+t:t*w+v];if(inv?l>dk:l<dk)n++}b=Math.max(b,n/(hi-lo+1))}return b};
+ const inkIn=(p)=>{const b=box(p);let n=0;for(let y=Math.max(0,Math.ceil(b[1]));y<=Math.min(h-1,b[3]);y+=2){const r=span(p,true,0,y);if(r)for(let x=Math.max(0,r[0]);x<=Math.min(w-1,r[1]);x+=2)n+=ink[y*w+x]}return n*4};
+ const KS=[0];for(const v of[.01,.02,.032,.045,.06,.08,.1,.125,.15,.18,.21,.25,.3])KS.push(v,-v);
+ const split=(p,rows,k,c)=>rows?[clip(p,-k,1,c),clip(p,k,-1,-c)]:[clip(p,1,-k,c),clip(p,-1,k,-c)];
+ const okPart=(p,rows)=>{if(p.length<3)return false;const b=box(p),d=rows?(b[3]-b[1])/h:(b[2]-b[0])/w;if(d>=.055&&area(p)>N*.012)return true;if(d<.008||inkIn(p)>N*.0035)return false;const q=tight(p);if(q.length<3)return true;const z=box(q);return rows?z[2]-z[0]<w*.25:z[3]-z[1]<h*.25}; // ページ番号のような小さな書き込みだけは切り離す
+ function strict(p,rows,only){const D=rows?h:w,gm=rows?Math.max(2,D*.004):1.5;let best=null;
+  const tryK=k=>{let a=1e9,b=-1e9;for(const q of p){const c=rows?q[1]-k*q[0]:q[0]-k*q[1];a=Math.min(a,c);b=Math.max(b,c)}
+   let run=0;const end=Math.floor(b);for(let c=Math.ceil(a);c<=end+1;c++){let clear=false,r=null;if(c<=end&&(r=span(p,rows,k,c))){const len=r[1]-r[0]+1,T=rows?w:h,e0=r[0]<4?7:0,e1=r[1]>T-5?7:0;clear=len>24&&hits(rows,k,c,r[0]+e0,r[1]-e1,Math.max(1,len*.006))<=Math.max(1,len*.006)}
+    if(clear){run++;continue}
+    if(run>=gm&&c-run>a+3&&c<=end){const m=c-run/2-.5,q=span(p,rows,k,m);if(q){const mid=rows?m+k*w/2:m+k*h/2;if(!only||Math.abs(mid/D-.5)<.045){const A=frame(rows,k,c-run,-1,q[0],q[1]),B=frame(rows,k,c-1,1,q[0],q[1]),g=run/D;
+     if(only||run>=Math.max(2,D*.003)&&A>.42&&B>.42||A>.75&&B>.75||g>.0075&&(A>.42||B>.42)&&A+B>.5||g>.013&&A>.12&&B>.12){const sc=Math.min(g,.03)*28+Math.min(A,.9)+Math.min(B,.9)-Math.abs(k)*.7;if(!best||sc>best.sc){const parts=split(p,rows,k,m);if(okPart(parts[0],rows)&&okPart(parts[1],rows))best={sc,k,m,parts}}}}}}
+    run=0}};
+  for(const k of KS){if(only&&Math.abs(k)>.03)continue;tryK(k)}if(best){const k=best.k;for(const d of[.005,-.005,.01,-.01])tryK(k+d)}return best}
+ // 吹き出しや人物が余白をまたぐとき: 途中の1〜2か所がふさがっていても、残りが空いていて両側に枠線があれば切る
+ function loose(p,rows){const D=rows?h:w,gm=Math.max(2,D*(rows?.004:.003)),S=6;let best=null;
+  const cells=(k,c,r)=>{const n=Math.floor((r[1]-r[0]+1)/S);if(n<10)return null;const o=new Uint8Array(n);let bad=0;for(let i=0;i<n;i++){let x=0;for(let t=r[0]+i*S,e=t+S;t<e;t++)if(at(rows,k,c,t)){x=1;break}if(x){o[i]=1;if(++bad>n*.4)return null}}return o};
+  // ふさがった所のすぐ外側に、帯の両側へ続く別の余白があれば、そこは隣の縦長コマ。切ってはいけない (o: 空いている側の向き)
+  const wall=(k,c0,c1,t,o)=>{for(let e=1;e<18;e+=2)for(const q of[0,.05,-.05,.11,-.11]){let bad=0,line=0;for(let d=7;d<79&&bad<4;d+=3)for(const c of[c0-d,c1+d]){const x=Math.round(t+o*e+q*(c-c0));if(at(rows,k,c,x)||at(rows,k,c,x+o))bad++;for(let z=1;z<10;z++)if(at(rows,k,c,x-o*z)){line++;break}}if(bad<4&&line>42)return true}return false};
+  for(const k of KS){if(Math.abs(k)>.19)continue;let a=1e9,b=-1e9;for(const q of p){const c=rows?q[1]-k*q[0]:q[0]-k*q[1];a=Math.min(a,c);b=Math.max(b,c)}
+   let run=0;const end=Math.floor(b);for(let c=Math.ceil(a);c<=end+2;c+=2){let r=c<=end?span(p,rows,k,c):null,o=r&&cells(k,c,r);if(o){run+=2;continue}
+    if(run>=gm&&run<D*.05&&c-run>a+3&&c<=end){const m=c-run/2-.5,q=span(p,rows,k,m),z=q&&cells(k,m,q);if(z){for(let i=0,last=-99;i<=z.length;i++)if(i===z.length||z[i]){const from=last<0?0:last+1;if(last<0?i<7&&i<z.length:i-last<12&&(i<z.length||i-last<8))for(let j=from;j<i;j++)z[j]=1;last=i}let n=0,A=0,B=0,blocks=0;for(let i=0;i<z.length;i++){if(z[i]){if(!i||!z[i-1])blocks++;continue}n++;const t=q[0]+i*S+3;for(let d=1;d<9;d++)if(at(rows,k,c-run-d,t)||at(rows,k,c-run-d,t+2)){A++;break}for(let d=0;d<8;d++)if(at(rows,k,c+d,t)||at(rows,k,c+d,t+2)){B++;break}}A/=n;B/=n;
+     let ok=A>.6&&B>.6&&blocks<=3&&n>z.length*.58;for(let i=0;ok&&i<z.length;i++)if(z[i]){let j=i;while(j<z.length&&z[j])j++;const L0=i===0,R0=j===z.length;if((L0||R0)&&(j-i)*S>(q[1]-q[0])*.3)ok=false;if(!L0&&wall(k,c-run,c-1,q[0]+i*S,-1)||!R0&&wall(k,c-run,c-1,q[0]+j*S,1))ok=false;i=j}
+     if(ok){const sc=A+B+n/z.length-Math.abs(k);if(!best||sc>best.sc){const parts=split(p,rows,k,m);if(okPart(parts[0],rows)&&okPart(parts[1],rows))best={sc,k,m,parts}}}}}
+    run=0}}return best}
+ const tight=p=>{const b=box(p),X=new Uint32Array(w),Y=new Uint32Array(h);for(let y=Math.max(0,Math.ceil(b[1]));y<=Math.min(h-1,b[3]);y++){const r=span(p,true,0,y);if(r)for(let x=Math.max(0,r[0]);x<=Math.min(w-1,r[1]);x++)if(ink[y*w+x]){X[x]++;Y[y]++}}
+  const ty=Math.max(1,(b[2]-b[0])*.006),tx=Math.max(1,(b[3]-b[1])*.006);let x0=0,x1=w-1,y0=0,y1=h-1;while(x0<x1&&X[x0]<=tx)x0++;while(x1>x0&&X[x1]<=tx)x1--;while(y0<y1&&Y[y0]<=ty)y0++;while(y1>y0&&Y[y1]<=ty)y1--;return clip(clip(clip(clip(p,-1,0,-x0),1,0,x1+1),0,-1,-y0),0,1,y1+1)};
+ const leaves=[];
+ const walk=(p,d)=>{p=tight(p);if(p.length<3||area(p)<N*.004)return;if(d<14&&area(p)>N*.03){
+   for(const[f,rows]of[[strict,true],[loose,true],[strict,false],[loose,false]]){const c=f(p,rows);if(c){const[a,b]=c.parts;if(rows||!rtl){walk(a,d+1);walk(b,d+1)}else{walk(b,d+1);walk(a,d+1)}return}}}
+  leaves.push(p)};
+ let root=tight([[0,0],[w,0],[w,h],[0,h]]);if(root.length<3||area(root)<N*.1)return[];
+ const mid=w>h*1.15?strict(root,false,true):null;if(mid){const[a,b]=mid.parts;for(const q of rtl?[b,a]:[a,b])walk(q,1)}else walk(root,0);
+ let list=leaves.filter(p=>{const b=box(p),n=inkIn(p);return area(p)>N*.005&&b[2]-b[0]>w*.045&&b[3]-b[1]>h*.028&&n>area(p)*.008}); // 小さなコマも残す (映すときに隣とまとめる)
+ if(list.length<2||list.length>28||list.reduce((t,p)=>t+area(p),0)<area(root)*.45){const o=[];o.cut=leaves.length>1;return o}
+ return list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}})}
+if(typeof WorkerGlobalScope!=='undefined')onmessage=e=>{const{id,buf,w,h,rtl}=e.data;let list=[];try{list=findPanels(new Uint8Array(buf),w,h,rtl)}catch(x){console.warn(x)}postMessage({id,list,cut:!!list.cut})};
