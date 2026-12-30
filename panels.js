@@ -3,8 +3,11 @@
 // 返す値: [{b:[左,上,幅,高さ], p:[[x,y],...]}] (0〜1)。見つからなければ空。
 // コマの間が黒いページ (回想の場面など) は、明るさを逆にして同じ方法で探す。
 function findPanels(L,w,h,rtl){
- const a=cutPanels(L,w,h,rtl);if(a.inv)return a;const g=darkBands(L,w,h);if(!g||a.length>1&&g.full<.93)return a;
- const b=cutPanels(L,w,h,rtl,g.cut);if(b.length>1&&(a.length<2||b.length>a.length)){b.black=true;return b}return a}
+ const a=cutPanels(L,w,h,rtl);if(a.inv)return a;const g=darkBands(L,w,h);
+ if(g&&!(a.length>1&&g.full<.93)){const b=cutPanels(L,w,h,rtl,g.cut);if(b.length>1&&(a.length<2||b.length>a.length)){b.black=true;return b}}
+ // 分けられなかったか、ページの半分より大きなコマが残ったとき: 段の枠線を手がかりにした切り方も試す
+ const big=l=>Math.max(0,...l.map(q=>q.b[2]*q.b[3]));if(a.length<2||big(a)>.5){const c=cutPanels(L,w,h,rtl,null,true);if(c.lined&&c.length>1&&(a.length<2||c.length>a.length||big(c)<big(a)-.12))return c}
+ return a}
 // ページの端から端まで続く黒い帯があるか調べる。黒いコマや枠線と間違えないよう、帯の太さも見る
 function darkBands(L,w,h){
  const N=w*h,H=new Uint32Array(256);for(let i=0;i<N;i++)H[L[i]]++;let paper=255,black=0,s=0;while(paper>120&&(s+=H[paper])<N*.06)paper--;s=0;while(black<100&&(s+=H[black])<N*.02)black++;if(paper-black<90)return null;
@@ -13,7 +16,7 @@ function darkBands(L,w,h){
    if(f>=.8){run++;sum+=f;continue}if(run>=D*.011&&run<=D*.065){const full=sum/run;if(!best||full>best.full)best={full,rows,k,c0:c-run,c1:c-1}}run=0;sum=0}}}
  if(!best)return null;const v=[],{rows,k,c0,c1}=best,Q=rows?w:h,D=rows?h:w;for(let c=c0+1;c<c1;c+=2)for(let t=2;t<Q-2;t+=5){const y=(c+k*(t-Q/2)+.5)|0;if(y>=0&&y<D)v.push(rows?L[y*w+t]:L[t*w+y])}v.sort((a,b)=>a-b);const mid=v[v.length>>1];
  return{full:best.full,cut:mid+Math.max(24,(paper-mid)*.24)}}
-function cutPanels(L,w,h,rtl,dark){
+function cutPanels(L,w,h,rtl,dark,byLine){let used=false;
  const N=w*h,hist=new Uint32Array(256),edge=[];for(let i=0;i<N;i++)hist[L[i]]++;
  for(let x=0;x<w;x+=2)edge.push(L[2*w+x],L[(h-3)*w+x]);for(let y=0;y<h;y+=2)edge.push(L[y*w+2],L[y*w+w-3]);edge.sort((a,b)=>a-b);
  let paper=255,s=0;while(paper>120&&(s+=hist[paper])<N*.06)paper--;let black=0;s=0;while(black<100&&(s+=hist[black])<N*.02)black++;
@@ -52,11 +55,27 @@ function cutPanels(L,w,h,rtl,dark){
      let ok=A>.6&&B>.6&&blocks<=3&&n>z.length*.58;for(let i=0;ok&&i<z.length;i++)if(z[i]){let j=i;while(j<z.length&&z[j])j++;const L0=i===0,R0=j===z.length;if((L0||R0)&&(j-i)*S>(q[1]-q[0])*.3)ok=false;if(!L0&&wall(k,c-run,c-1,q[0]+i*S,-1)||!R0&&wall(k,c-run,c-1,q[0]+j*S,1))ok=false;i=j}
      if(ok){const sc=A+B+n/z.length-Math.abs(k);if(!best||sc>best.sc){const parts=split(p,rows,k,m);if(okPart(parts[0],rows)&&okPart(parts[1],rows))best={sc,k,m,parts}}}}}
     run=0}}return best}
+ // 枠線のない大きな絵が、すき間を埋めて隣の段まで届いているとき: 段の枠線だけを手がかりに切る。
+ // 絵の中の横線と間違えないよう、線の片側に「線まで届く縦のすき間」か「線の端から始まる左右の枠線」があることを確かめる
+ function lined(p,rows){const D=rows?h:w,Q=rows?w:h,b=box(p),lo0=rows?b[0]:b[1],hi0=rows?b[2]:b[3],len=hi0-lo0;if(len<Q*.45)return null;const C=[];
+  for(const k of[0,.006,-.006,.012,-.012,.02,-.02]){let a=1e9,e=-1e9;for(const q of p){const c=rows?q[1]-k*q[0]:q[0]-k*q[1];a=Math.min(a,c);e=Math.max(e,c)}
+   for(let c=Math.ceil(a+D*.06);c<e-D*.06;c++){const r=span(p,rows,k,c);if(!r)continue;let n=0,m=0;for(let t=r[0]+2;t<r[1]-1;t+=2){m++;const v=(c+k*t+.5)|0;if(v<0||v>=D)continue;if((rows?L[v*w+t]:L[t*w+v])<dk)n++}if(n/m>.75)C.push([n/m,k,c])}}
+  C.sort((x,y)=>y[0]-x[0]);
+  // 段の左右の端 (少なくとも片方) に、段の高さいっぱいの枠線があるか
+  const sides=q=>{const z=box(q),a0=Math.max(0,Math.ceil(rows?z[1]:z[0])),a1=Math.min(rows?h:w,rows?z[3]:z[2]),n=Math.max(1,a1-a0),frac=(v0,kk,T)=>{let m=0;for(let t=a0;t<a1;t++){const v=(v0+kk*(t-(a0+a1)/2)+.5)|0;if(v>=0&&v<Q&&(rows?L[t*w+v]:L[v*w+t])<T)m++}return m/n};
+   for(const[e,dir]of[[rows?z[0]:z[1],1],[rows?z[2]:z[3],-1]])for(const kk of[0,.01,-.01])for(let d=-3;d<Q*.13;d++){if(frac(e+dir*d,kk,dk)<=.7)continue;let out=0;for(let u=6;u<11;u+=2)out=Math.max(out,frac(e+dir*(d-u),kk,cut));if(out<.3)return true;break}return false};const seen=[];let best=null;
+  for(const[f,k,c]of C){const mid=c+k*Q/2;if(seen.some(v=>Math.abs(v-mid)<D*.012))continue;seen.push(mid);if(seen.length>10)break;
+   for(const o of[-1,1]){ // o: 枠のある段が、線の上 (-1) か下 (1) か
+    const parts=split(p,rows,k,c-o*2);if(!okPart(parts[0],rows)||!okPart(parts[1],rows))continue;let g=null,two0=null,at1=0;for(const off of[3,6,10]){const two=split(p,rows,k,c+o*off),q=tight(two[o<0?0:1]);if(q.length<3||!sides(q))continue;const wide2=g=>g.parts.every(z=>{const y=box(tight(z));return(rows?y[2]-y[0]:y[3]-y[1])>Q*.11});g=strict(q,!rows);if(!g||g.sc<=1.05||!wide2(g)){g=loose(q,!rows);if(!g||g.sc<2.4||!wide2(g)){g=null;continue}}two0=two;at1=c+o*off;break}if(!two0)continue;
+    const sc=f+Math.min(1,g.sc*.3);if(!best||sc>best.sc)best={sc,k,m:at1,parts:two0,side:o<0?0:1}}}
+  return best}
  const tight=p=>{const b=box(p),X=new Uint32Array(w),Y=new Uint32Array(h);for(let y=Math.max(0,Math.ceil(b[1]));y<=Math.min(h-1,b[3]);y++){const r=span(p,true,0,y);if(r)for(let x=Math.max(0,r[0]);x<=Math.min(w-1,r[1]);x++)if(ink[y*w+x]){X[x]++;Y[y]++}}
   const ty=Math.max(1,(b[2]-b[0])*.006),tx=Math.max(1,(b[3]-b[1])*.006);let x0=0,x1=w-1,y0=0,y1=h-1;while(x0<x1&&X[x0]<=tx)x0++;while(x1>x0&&X[x1]<=tx)x1--;while(y0<y1&&Y[y0]<=ty)y0++;while(y1>y0&&Y[y1]<=ty)y1--;return clip(clip(clip(clip(p,-1,0,-x0),1,0,x1+1),0,-1,-y0),0,1,y1+1)};
  const leaves=[];
- const walk=(p,d)=>{p=tight(p);if(p.length<3||area(p)<N*.004)return;if(d<14&&area(p)>N*.03){
-   for(const[f,rows]of[[strict,true],[loose,true],[strict,false],[loose,false]]){const c=f(p,rows);if(c){const[a,b]=c.parts;if(rows||!rtl){walk(a,d+1);walk(b,d+1)}else{walk(b,d+1);walk(a,d+1)}return}}}
+ // how: open=線で切り離した、枠線のない絵の側 (絵の中では切らない) firm=枠のある段の側 (まず左右に切り、上下にはきちんとしたすき間だけで切る)
+ const walk=(p,d,how)=>{p=tight(p);if(p.length<3||area(p)<N*.004)return;if(d<14&&area(p)>N*.03){
+   for(const[f,rows]of how==='open'?[[strict,true],[lined,true]]:how==='firm'?[[strict,false],[loose,false],[strict,true]]:byLine?[[strict,true],[lined,true],[loose,true],[strict,false],[loose,false]]:[[strict,true],[loose,true],[strict,false],[loose,false]]){const c=f(p,rows);if(c){const[a,b]=c.parts;let ha=how,hb=how;if(f===lined){used=true;ha=c.side?'open':'firm';hb=c.side?'firm':'open'}else if(how==='open'){const low=c.m+(rows?c.k*w/2:0)<h/2;ha=low?'':'open';hb=low?'open':''}
+    if(rows||!rtl){walk(a,d+1,ha);walk(b,d+1,hb)}else{walk(b,d+1,hb);walk(a,d+1,ha)}return}}}
   leaves.push(p)};
  // 黒い枠の外側に白い余白があるページは、余白を先に落とす。端の近くに、端から端まで続く黒い筋があるかで見分ける
  let R=[0,0,w,h];if(dark!=null){const at0=(rows,c)=>{let n=0,m=0;const Q=rows?w:h;for(let t=(Q*.12)|0;t<Q*.88;t+=2){m++;if((rows?L[c*w+t]:L[t*w+c])<=lit)n++}return n/m>.8},side=(rows,back)=>{const D=rows?h:w,M=(D*.1)|0;let first=-1;for(let d=0;d<M;d++)if(at0(rows,back?D-1-d:d)){first=d;break}return first>2?first:0};R=[side(false,false),side(true,false),w-side(false,true),h-side(true,true)]}
@@ -64,5 +83,5 @@ function cutPanels(L,w,h,rtl,dark){
  const mid=w>h*1.15?strict(root,false,true):null;if(mid){const[a,b]=mid.parts;for(const q of rtl?[b,a]:[a,b])walk(q,1)}else walk(root,0);
  let list=leaves.filter(p=>{const b=box(p),n=inkIn(p);return area(p)>N*.005&&b[2]-b[0]>w*.045&&b[3]-b[1]>h*.028&&n>area(p)*.008}); // 小さなコマも残す (映すときに隣とまとめる)
  if(list.length<2||list.length>28||list.reduce((t,p)=>t+area(p),0)<area(root)*.45){const o=[];o.cut=leaves.length>1;o.inv=inv;return o}
- const res=list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}});res.inv=inv;return res}
+ const res=list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}});res.inv=inv;res.lined=used;return res}
 if(typeof WorkerGlobalScope!=='undefined')onmessage=e=>{const{id,buf,w,h,rtl}=e.data;let list=[];try{list=findPanels(new Uint8Array(buf),w,h,rtl)}catch(x){console.warn(x)}postMessage({id,list,cut:!!list.cut})};
