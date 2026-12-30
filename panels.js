@@ -1,11 +1,23 @@
 // 漫画のページからコマを見つける (Workerとして動く)。
 // 余白の帯を、傾きも試しながら探して紙面を2つに切ることを繰り返す。上から下、同じ段では右から左の順になる。
 // 返す値: [{b:[左,上,幅,高さ], p:[[x,y],...]}] (0〜1)。見つからなければ空。
+// コマの間が黒いページ (回想の場面など) は、明るさを逆にして同じ方法で探す。
 function findPanels(L,w,h,rtl){
+ const a=cutPanels(L,w,h,rtl);if(a.inv)return a;const g=darkBands(L,w,h);if(!g||a.length>1&&g.full<.93)return a;
+ const b=cutPanels(L,w,h,rtl,g.cut);if(b.length>1&&(a.length<2||b.length>a.length)){b.black=true;return b}return a}
+// ページの端から端まで続く黒い帯があるか調べる。黒いコマや枠線と間違えないよう、帯の太さも見る
+function darkBands(L,w,h){
+ const N=w*h,H=new Uint32Array(256);for(let i=0;i<N;i++)H[L[i]]++;let paper=255,black=0,s=0;while(paper>120&&(s+=H[paper])<N*.06)paper--;s=0;while(black<100&&(s+=H[black])<N*.02)black++;if(paper-black<90)return null;
+ const T=black+(paper-black)*.38;let best=null;
+ for(const rows of[true,false]){const D=rows?h:w,Q=rows?w:h;for(const k of[0,.008,-.008,.016,-.016,.026,-.026,.045,-.045,.07,-.07]){let run=0,sum=0;for(let c=Math.floor(D*.06);c<=D*.94;c++){let n=0,m=0;for(let t=2;t<Q-2;t+=3){const v=(c+k*(t-Q/2)+.5)|0;if(v<0||v>=D)continue;m++;if((rows?L[v*w+t]:L[t*w+v])<T)n++}const f=n/m;
+   if(f>=.8){run++;sum+=f;continue}if(run>=D*.011&&run<=D*.065){const full=sum/run;if(!best||full>best.full)best={full,rows,k,c0:c-run,c1:c-1}}run=0;sum=0}}}
+ if(!best)return null;const v=[],{rows,k,c0,c1}=best,Q=rows?w:h,D=rows?h:w;for(let c=c0+1;c<c1;c+=2)for(let t=2;t<Q-2;t+=5){const y=(c+k*(t-Q/2)+.5)|0;if(y>=0&&y<D)v.push(rows?L[y*w+t]:L[t*w+y])}v.sort((a,b)=>a-b);const mid=v[v.length>>1];
+ return{full:best.full,cut:mid+Math.max(24,(paper-mid)*.24)}}
+function cutPanels(L,w,h,rtl,dark){
  const N=w*h,hist=new Uint32Array(256),edge=[];for(let i=0;i<N;i++)hist[L[i]]++;
  for(let x=0;x<w;x+=2)edge.push(L[2*w+x],L[(h-3)*w+x]);for(let y=0;y<h;y+=2)edge.push(L[y*w+2],L[y*w+w-3]);edge.sort((a,b)=>a-b);
  let paper=255,s=0;while(paper>120&&(s+=hist[paper])<N*.06)paper--;let black=0;s=0;while(black<100&&(s+=hist[black])<N*.02)black++;
- const inv=edge[edge.length>>1]<70,cut=paper-Math.max(40,(paper-black)*.27),ink=new Uint8Array(N);for(let i=0;i<N;i++)ink[i]=inv?(L[i]>black+58?1:0):(L[i]<cut?1:0);
+ const inv=dark!=null||edge[edge.length>>1]<70,lit=dark??black+58,cut=paper-Math.max(40,(paper-black)*.27),ink=new Uint8Array(N);for(let i=0;i<N;i++)ink[i]=inv?(L[i]>lit?1:0):(L[i]<cut?1:0);
  // 黒い枠線2本に挟まれた細い余白は、にじんで灰色になる。両側より明るい筋なら余白として扱う
  if(!inv)for(let y=5;y<h-5;y++)for(let x=5,i=y*w+5;x<w-5;x++,i++){const v=L[i];if(v>=cut||v<paper*.42)continue;let a=v,b=v,c=v,d=v;for(let k=1;k<5;k++){if(L[i-k]<a)a=L[i-k];if(L[i+k]<b)b=L[i+k];if(L[i-k*w]<c)c=L[i-k*w];if(L[i+k*w]<d)d=L[i+k*w]}if(a<v-34&&b<v-34||c<v-34&&d<v-34)ink[i]=0}
  const area=p=>{let a=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];a+=p[i][0]*q[1]-q[0]*p[i][1]}return Math.abs(a)/2};
@@ -46,9 +58,11 @@ function findPanels(L,w,h,rtl){
  const walk=(p,d)=>{p=tight(p);if(p.length<3||area(p)<N*.004)return;if(d<14&&area(p)>N*.03){
    for(const[f,rows]of[[strict,true],[loose,true],[strict,false],[loose,false]]){const c=f(p,rows);if(c){const[a,b]=c.parts;if(rows||!rtl){walk(a,d+1);walk(b,d+1)}else{walk(b,d+1);walk(a,d+1)}return}}}
   leaves.push(p)};
- let root=tight([[0,0],[w,0],[w,h],[0,h]]);if(root.length<3||area(root)<N*.1)return[];
+ // 黒い枠の外側に白い余白があるページは、余白を先に落とす。端の近くに、端から端まで続く黒い筋があるかで見分ける
+ let R=[0,0,w,h];if(dark!=null){const at0=(rows,c)=>{let n=0,m=0;const Q=rows?w:h;for(let t=(Q*.12)|0;t<Q*.88;t+=2){m++;if((rows?L[c*w+t]:L[t*w+c])<=lit)n++}return n/m>.8},side=(rows,back)=>{const D=rows?h:w,M=(D*.1)|0;let first=-1;for(let d=0;d<M;d++)if(at0(rows,back?D-1-d:d)){first=d;break}return first>2?first:0};R=[side(false,false),side(true,false),w-side(false,true),h-side(true,true)]}
+ let root=tight([[R[0],R[1]],[R[2],R[1]],[R[2],R[3]],[R[0],R[3]]]);if(root.length<3||area(root)<N*.1)return[];
  const mid=w>h*1.15?strict(root,false,true):null;if(mid){const[a,b]=mid.parts;for(const q of rtl?[b,a]:[a,b])walk(q,1)}else walk(root,0);
  let list=leaves.filter(p=>{const b=box(p),n=inkIn(p);return area(p)>N*.005&&b[2]-b[0]>w*.045&&b[3]-b[1]>h*.028&&n>area(p)*.008}); // 小さなコマも残す (映すときに隣とまとめる)
- if(list.length<2||list.length>28||list.reduce((t,p)=>t+area(p),0)<area(root)*.45){const o=[];o.cut=leaves.length>1;return o}
- return list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}})}
+ if(list.length<2||list.length>28||list.reduce((t,p)=>t+area(p),0)<area(root)*.45){const o=[];o.cut=leaves.length>1;o.inv=inv;return o}
+ const res=list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}});res.inv=inv;return res}
 if(typeof WorkerGlobalScope!=='undefined')onmessage=e=>{const{id,buf,w,h,rtl}=e.data;let list=[];try{list=findPanels(new Uint8Array(buf),w,h,rtl)}catch(x){console.warn(x)}postMessage({id,list,cut:!!list.cut})};
