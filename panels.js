@@ -83,5 +83,14 @@ function cutPanels(L,w,h,rtl,dark,byLine){let used=false;
  const mid=w>h*1.15?strict(root,false,true):null;if(mid){const[a,b]=mid.parts;for(const q of rtl?[b,a]:[a,b])walk(q,1)}else walk(root,0);
  let list=leaves.filter(p=>{const b=box(p),n=inkIn(p);return area(p)>N*.005&&b[2]-b[0]>w*.045&&b[3]-b[1]>h*.028&&n>area(p)*.008}); // 小さなコマも残す (映すときに隣とまとめる)
  if(list.length<2||list.length>28||list.reduce((t,p)=>t+area(p),0)<area(root)*.45){const o=[];o.cut=leaves.length>1;o.inv=inv;return o}
- const res=list.map(p=>{const b=box(p);return{b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}});res.inv=inv;res.lined=used;return res}
+ // コマの枠線の位置。ページ番号や、枠から少しはみ出した絵で広がった分を除き、枠線ぴったりに映すために使う。見つからない側は、もとの端のまま
+ const frameOf=b=>{const o=[...b];[[0,1],[1,1],[2,-1],[3,-1]].forEach(([i,dir])=>{const ver=i%2===0,lo=b[ver?1:0],hi=b[ver?3:2],n=hi-lo,far=Math.min((ver?w:h)*.04,(ver?b[2]-b[0]:b[3]-b[1])*.3),a0=Math.ceil(lo+n*.06),a1=Math.floor(hi-n*.06),mid=(lo+hi)/2;if(a1-a0<12)return;
+   const at=(v0,k,T)=>{let m=0,c=0;for(let t=a0;t<=a1;t++){const v=(v0+k*(t-mid)+.5)|0;if(v<0||v>=(ver?w:h))continue;c++;if((ver?L[t*w+v]:L[v*w+t])<T)m++}return c?m/c:0};
+   let hit=null;for(let d=-2;d<=far&&!hit;d++)for(const k of[0,.004,-.004,.008,-.008,.013,-.013,.019,-.019])if(at(b[i]+dir*d,k,inv?cut:dk)>.66){hit={d,k};break}if(!hit||inv)return;
+   let s=0;for(let d=0;d<hit.d-1;d++)s+=at(b[i]+dir*d,hit.k,cut);if(hit.d>2&&s/(hit.d-1)>.16)return;
+   // 左右 (上下) の枠線が、見つけた線より外まで続いているなら、それは枠線ではなく絵の中の線
+   if(hit.d>4)for(const[e,g]of[[lo,1],[hi,-1]])for(let u=-3;u<9;u++){let m=0,c=0;const t=(e+g*u+.5)|0;if(t<0||t>=(ver?h:w))continue;for(let d=0;d<hit.d-2;d++){const v=(b[i]+dir*d+.5)|0;if(v<0||v>=(ver?w:h))continue;c++;if((ver?L[t*w+v]:L[v*w+t])<cut)m++}if(c&&m/c>.7)return}
+   o[i]=b[i]+dir*(hit.d-2)-dir*Math.abs(hit.k)*n/2});
+  o[0]=Math.max(0,o[0],b[0]);o[1]=Math.max(0,o[1],b[1]);o[2]=Math.min(w,o[2],b[2]);o[3]=Math.min(h,o[3],b[3]);return o};
+ const res=list.map(p=>{const b=box(p),f=frameOf(b);return{f:[f[0]/w,f[1]/h,(f[2]-f[0])/w,(f[3]-f[1])/h].map(v=>+v.toFixed(4)),b:[b[0]/w,b[1]/h,(b[2]-b[0])/w,(b[3]-b[1])/h],p:p.map(([x,y])=>[+(x/w).toFixed(4),+(y/h).toFixed(4)])}});res.inv=inv;res.lined=used;return res}
 if(typeof WorkerGlobalScope!=='undefined')onmessage=e=>{const{id,buf,w,h,rtl}=e.data;let list=[];try{list=findPanels(new Uint8Array(buf),w,h,rtl)}catch(x){console.warn(x)}postMessage({id,list,cut:!!list.cut})};
